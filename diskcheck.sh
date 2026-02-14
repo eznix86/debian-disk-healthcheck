@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DEV="${1:-}"
+if [[ -z "${DEV}" ]]; then
+  echo "Usage: $0 /dev/sdX|/dev/nvmeXnY"
+  echo "Tip: lsblk to find the disk device."
+  exit 2
+fi
+
+if [[ ! -b "${DEV}" ]]; then
+  echo "Error: ${DEV} is not a block device."
+  exit 2
+fi
+
+need() { command -v "$1" >/dev/null 2>&1 || { echo "Missing '$1'. Install: sudo apt install smartmontools"; exit 2; }; }
+need smartctl
+need awk
+need sed
+need grep
+
+# Try to enable SMART where supported (safe no-op on many devices)
+smartctl -s on "${DEV}" >/dev/null 2>&1 || true
+
+OUT="$(smartctl -a "${DEV}" 2>/dev/null || true)"
+if [[ -z "${OUT}" ]]; then
+  echo "Error: smartctl produced no output. Try: sudo smartctl -a ${DEV}"
+  exit 1
+fi
+
+# Helper to extract the *raw value* from ATA SMART attribute table if present.
+ata_attr_raw() {
+  local name="$1"
+  # Match lines like: "  5 Reallocated_Sector_Ct ... RAW_VALUE"
+  awk -v n="$name" '
+    $0 ~ ("[[:space:]]" n "[[:space:]]") {
+      # RAW value is usually the last column
+      print $NF
+      found=1
+    }
+    END { if (!found) exit 1 }
+  ' <<< "${OUT}" 2>/dev/null || true
+}
+
+# Helper to extract "Key: value" style fields (common in NVMe section and general info)
+kv_field() {
+  local key="$1"
+  awk -v k="$key" -F: '
+    $0 ~ ("^" k ":") {
+      gsub(/^[[:space:]]+/, "", $2)
+      print $2
+      found=1
+    }
+    END { if (!found) exit 1 }
+  ' <<< "${OUT}" 2>/dev/null || true
+}
+
+model="$(kv_field "Device Model" || true)"
+[[ -z "${model}" ]] && model="$(kv_field "Model Number" || true)"
+serial="$(kv_field "Serial Number" || true)"
+
+health="$(kv_field "SMART overall-health self-assessment test result" || true)"
+[[ -z "${health}" ]] && health="$(kv_field "SMART Health Status" || true)" # some NVMe outputs
+
+# Power-on hours: ATA usually in attribute table; NVMe often as a key/value.
+poh="$(ata_attr_raw "Power_On_Hours" || true)"
+[[ -z "${poh}" ]] && poh="$(kv_field "Power On Hours" || true)"
+
+# Bad sector indicators (best quick CLI signals)
+realloc="$(ata_attr_raw "Reallocated_Sector_Ct" || true)"
+pending="$(ata_attr_raw "Current_Pending_Sector" || true)"
+offline_unc="$(ata_attr_raw "Offline_Uncorrectable" || true)"
+
+# NVMe “Percentage Used” (closest to lifetime consumed, if provided by device)
+nvme_pct_used="$(kv_field "Percentage Used" || true)"
+
+# Common SATA SSD “lifetime/wear” attributes (vendor-dependent; may be blank)
+# We try a few common names and print the first one found.
+ssd_wear=""
+for cand in "Percent_Lifetime_Remain" "Percent_Lifetime_Remaining" "Media_Wearout_Indicator" "Wear_Leveling_Count" "SSD_Life_Left" "Life_Left"; do
+  val="$(ata_attr_raw "${cand}" || true)"
+  if [[ -n "${val}" ]]; then
+    ssd_wear="${cand}=${val}"
+    break
+  fi
+done
+
+echo "=== Disk summary for ${DEV} ==="
+[[ -n "${model}" ]]  && echo "Model:   ${model}"
+[[ -n "${serial}" ]] && echo "Serial:  ${serial}"
+[[ -n "${health}" ]] && echo "SMART:   ${health}" || echo "SMART:   (no overall health line found)"
+
+[[ -n "${poh}" ]] && echo "Power-on hours: ${poh}" || echo "Power-on hours: (not reported)"
+
+echo
+echo "Bad sector indicators (SMART):"
+echo "  Reallocated sectors:      ${realloc:-"(not reported)"}"
+echo "  Current pending sectors:  ${pending:-"(not reported)"}"
+echo "  Offline uncorrectable:    ${offline_unc:-"(not reported)"}"
+
+echo
+echo "Lifetime / wear (if the drive reports it):"
+if [[ -n "${nvme_pct_used}" ]]; then
+  echo "  NVMe Percentage Used: ${nvme_pct_used}"
+  echo "  (0% = new, 100% = reached rated wear per NVMe SMART/Health log)"
+elif [[ -n "${ssd_wear}" ]]; then
+  echo "  SATA SSD wear attribute: ${ssd_wear}"
+  echo "  (Interpretation is vendor-specific; SMART does not standardize one 'life left' field across all SATA SSDs.)"
+else
+  echo "  No standardized lifetime/wear metric reported by this drive."
+  echo "  (HDDs typically do not provide 'lifetime remaining' via SMART.)"
+fi
+
+echo
+echo "Notes:"
+echo "  - If pending/offline-uncorrectable/reallocated are non-zero or increasing, backup and plan replacement."
+echo "  - This script does NOT do a full surface scan; it summarizes SMART indicators."
