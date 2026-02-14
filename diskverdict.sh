@@ -22,6 +22,13 @@ kv() {
 
 model="$(kv "Device Model|Model Number")"
 hours="$(ata_raw "Power_On_Hours" || kv "Power On Hours")"
+hours_years=""
+if [[ -n "$hours" ]]; then
+  hours_num="$(awk 'match($0, /[0-9][0-9,]*/) {v=substr($0,RSTART,RLENGTH); gsub(/,/, "", v); print v; exit}' <<< "$hours")"
+  if [[ -n "$hours_num" ]]; then
+    hours_years="$(awk -v h="$hours_num" 'BEGIN { printf "%.1f", h/24/365 }')"
+  fi
+fi
 realloc="$(ata_raw "Reallocated_Sector_Ct")"
 pending="$(ata_raw "Current_Pending_Sector")"
 offline="$(ata_raw "Offline_Uncorrectable")"
@@ -48,7 +55,13 @@ fi
 echo "=== DISK VERDICT ==="
 echo "Device:   $DEV"
 [[ -n "$model" ]] && echo "Model:    $model"
-[[ -n "$hours" ]] && echo "Age:      $hours power-on hours"
+if [[ -n "$hours" ]]; then
+  if [[ -n "$hours_years" ]]; then
+    echo "Age:      $hours power-on hours ($hours_years years old)"
+  else
+    echo "Age:      $hours power-on hours"
+  fi
+fi
 
 echo
 echo "SMART indicators:"

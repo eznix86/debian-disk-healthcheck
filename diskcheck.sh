@@ -65,6 +65,13 @@ health="$(kv_field "SMART overall-health self-assessment test result" || true)"
 # Power-on hours: ATA usually in attribute table; NVMe often as a key/value.
 poh="$(ata_attr_raw "Power_On_Hours" || true)"
 [[ -z "${poh}" ]] && poh="$(kv_field "Power On Hours" || true)"
+poh_years=""
+if [[ -n "${poh}" ]]; then
+  poh_num="$(awk 'match($0, /[0-9][0-9,]*/) {v=substr($0,RSTART,RLENGTH); gsub(/,/, "", v); print v; exit}' <<< "${poh}")"
+  if [[ -n "${poh_num}" ]]; then
+    poh_years="$(awk -v h="${poh_num}" 'BEGIN { printf "%.1f", h/24/365 }')"
+  fi
+fi
 
 # Bad sector indicators (best quick CLI signals)
 realloc="$(ata_attr_raw "Reallocated_Sector_Ct" || true)"
@@ -90,7 +97,15 @@ echo "=== Disk summary for ${DEV} ==="
 [[ -n "${serial}" ]] && echo "Serial:  ${serial}"
 [[ -n "${health}" ]] && echo "SMART:   ${health}" || echo "SMART:   (no overall health line found)"
 
-[[ -n "${poh}" ]] && echo "Power-on hours: ${poh}" || echo "Power-on hours: (not reported)"
+if [[ -n "${poh}" ]]; then
+  if [[ -n "${poh_years}" ]]; then
+    echo "Power-on hours: ${poh} (${poh_years} years old)"
+  else
+    echo "Power-on hours: ${poh}"
+  fi
+else
+  echo "Power-on hours: (not reported)"
+fi
 
 echo
 echo "Bad sector indicators (SMART):"
