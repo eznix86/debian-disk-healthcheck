@@ -22,9 +22,10 @@ need grep
 # Try to enable SMART where supported (safe no-op on many devices)
 smartctl -s on "${DEV}" >/dev/null 2>&1 || true
 
-OUT="$(smartctl -a "${DEV}" 2>/dev/null || true)"
-if [[ -z "${OUT}" ]]; then
-  echo "Error: smartctl produced no output. Try: sudo smartctl -a ${DEV}"
+status=0
+OUT="$(smartctl -a "${DEV}" 2>/dev/null)" || status=$?
+if (( status & 3 )); then
+  echo "Error: smartctl could not read ${DEV}. Try: sudo smartctl -a ${DEV}"
   exit 1
 fi
 
@@ -34,8 +35,7 @@ ata_attr_raw() {
   # Match lines like: "  5 Reallocated_Sector_Ct ... RAW_VALUE"
   awk -v n="$name" '
     $0 ~ ("[[:space:]]" n "[[:space:]]") {
-      # RAW value is usually the last column
-      print $NF
+      print $10
       found=1
     }
     END { if (!found) exit 1 }
@@ -77,6 +77,8 @@ fi
 realloc="$(ata_attr_raw "Reallocated_Sector_Ct" || true)"
 pending="$(ata_attr_raw "Current_Pending_Sector" || true)"
 offline_unc="$(ata_attr_raw "Offline_Uncorrectable" || true)"
+reported="$(ata_attr_raw "Reported_Uncorrect" || true)"
+temperature="$(ata_attr_raw "Temperature_Celsius" || true)"
 
 # NVMe “Percentage Used” (closest to lifetime consumed, if provided by device)
 nvme_pct_used="$(kv_field "Percentage Used" || true)"
@@ -112,6 +114,10 @@ echo "Bad sector indicators (SMART):"
 echo "  Reallocated sectors:      ${realloc:-"(not reported)"}"
 echo "  Current pending sectors:  ${pending:-"(not reported)"}"
 echo "  Offline uncorrectable:    ${offline_unc:-"(not reported)"}"
+echo "  Past read errors:         ${reported:-"(not reported)"}"
+
+echo
+echo "Temperature: ${temperature:-"(not reported)"}${temperature:+ C}"
 
 echo
 echo "Lifetime / wear (if the drive reports it):"
